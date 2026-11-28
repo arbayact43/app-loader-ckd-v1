@@ -1,0 +1,1770 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Tracking Loading Armada - WH CKD (Cikuda)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        /* Tipografi Inter & latar belakang mobile-first nuansa putih & cokelat hangat */
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: #ede6df;
+            color: #1f1714;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .app-shell {
+            max-width: 480px;
+            min-height: 100vh;
+            margin: 0 auto;
+            background-color: #fcfaf8;
+            position: relative;
+            box-shadow: 0 10px 35px rgba(62, 39, 35, 0.12);
+            overflow-x: hidden;
+        }
+        .bg-brown-hero {
+            background: linear-gradient(145deg, #4e342e 0%, #5d4037 55%, #6d4c41 100%);
+        }
+        .bg-brown-primary {
+            background-color: #5d4037;
+        }
+        .bg-brown-primary:hover {
+            background-color: #4e342e;
+        }
+        input[type=number]::-webkit-inner-spin-button,
+        input[type=number]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        input[type=number] {
+            -moz-appearance: textfield;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app" class="app-shell flex flex-col justify-between pb-6"></div>
+
+<!-- Input file tersembunyi untuk kamera / galeri -->
+<input type="file" id="cameraInput" accept="image/*" capture="environment" class="hidden">
+
+<!-- Container Modal & Toast -->
+<div id="modalRoot"></div>
+<div id="toastRoot" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-full max-w-[440px] px-4 pointer-events-none"></div>
+
+<script>
+/**
+ * ============================================================================
+ * KONFIGURASI & DATA AWAL - WH CKD · CIKUDA
+ * ============================================================================
+ */
+const WAREHOUSE_LABEL = "WH CKD · Cikuda";
+const WATERMARK_LABEL = "Report Loading WH CKD";
+const STORAGE_KEY = "wh_ckd_cikuda_tracker_v8";
+const DEFAULT_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbybPbno1NnPgtVTzdvEeENdj-bpsJW5TxFhTNzN2EjaUmB3jrFoITki21qqZcpdXYN8Pg/exec";
+
+function getTodayISO() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+}
+
+function createFreshSteps(rute) {
+    return {
+        start: { done: false, time: "", photo: "", location: "" },
+        finish: { done: false, time: "", photo: "", location: "" },
+        seal: { done: false, time: "", photo: "", location: "" },
+        asset: {
+            done: false,
+            time: "",
+            photo: "",
+            hubs: (rute || []).map(code => ({
+                code,
+                k2002: 0,
+                k2004: 0,
+                k2010: 0,
+                cooler: 0,
+                styrofoam: 0
+            }))
+        }
+    };
+}
+
+function getTimestampWIB(dateObj = new Date()) {
+    const tanggal = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Jakarta",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric"
+    }).format(dateObj);
+
+    const jamDetik = new Intl.DateTimeFormat("id-ID", {
+        timeZone: "Asia/Jakarta",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false
+    }).format(dateObj).replace(/\./g, ":");
+
+    const jamMenit = jamDetik.slice(0, 5);
+    return {
+        tanggal,
+        jamMenit,
+        jamLengkap: `${jamDetik} WIB`
+    };
+}
+
+function fetchCurrentLocation() {
+    return new Promise((resolve) => {
+        if (!navigator.geolocation) {
+            resolve("Lokasi: GPS tidak didukung");
+            return;
+        }
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                const lat = pos.coords.latitude.toFixed(6);
+                const lng = pos.coords.longitude.toFixed(6);
+                const acc = Math.round(pos.coords.accuracy || 0);
+                resolve(`Lokasi: ${lat}, ${lng} (±${acc} m)`);
+            },
+            () => {
+                resolve("Lokasi: GPS nonaktif / belum diizinkan");
+            },
+            { enableHighAccuracy: true, timeout: 6500, maximumAge: 10000 }
+        );
+    });
+}
+
+function applyReportLoadingWatermark(ctx, width, height, info) {
+    const { tanggal, jamLengkap } = getTimestampWIB(new Date());
+    const bannerHeight = Math.max(128, Math.round(height * 0.21));
+    const yStart = height - bannerHeight;
+
+    const grad = ctx.createLinearGradient(0, yStart, 0, height);
+    grad.addColorStop(0, "rgba(62, 39, 35, 0.88)");
+    grad.addColorStop(1, "rgba(41, 24, 21, 0.96)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, yStart, width, bannerHeight);
+
+    ctx.fillStyle = "#d7a86e";
+    ctx.fillRect(0, yStart, width, 4);
+
+    const padX = Math.max(16, Math.round(width * 0.032));
+    const titleSize = Math.max(15, Math.round(width * 0.03));
+    const textSize = Math.max(11.5, Math.round(width * 0.021));
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 ${titleSize}px Inter, Arial, sans-serif`;
+    ctx.fillText(WATERMARK_LABEL, padX, yStart + titleSize + 10);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#f3d5b5";
+    ctx.font = `700 ${textSize}px Inter, Arial, sans-serif`;
+    ctx.fillText(`${info.plat || "-"} · ${info.stepLabel || ""}`, width - padX, yStart + titleSize + 9);
+
+    const row1Y = yStart + titleSize + textSize + 20;
+    const row2Y = row1Y + textSize + 7;
+    const row3Y = row2Y + textSize + 7;
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#faf6f2";
+    ctx.font = `600 ${textSize}px Inter, Arial, sans-serif`;
+    ctx.fillText(`Jam: ${jamLengkap}  |  Tanggal: ${tanggal}`, padX, row1Y);
+
+    ctx.fillStyle = "#e6ccb2";
+    ctx.fillText(`Driver: ${info.driver || "-"}  |  ${info.rit || ""} · ${info.wave || ""}`, padX, row2Y);
+
+    ctx.fillStyle = "#ddb892";
+    ctx.font = `500 ${Math.max(11, textSize - 0.5)}px Inter, Arial, sans-serif`;
+    ctx.fillText(info.location || "Lokasi: -", padX, Math.min(height - 12, row3Y));
+}
+
+function generateSampleCanvasPhoto(title, subtitle, plat, extraMeta = {}) {
+    try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 720;
+        canvas.height = 720;
+        const ctx = canvas.getContext("2d");
+
+        const grad = ctx.createLinearGradient(0, 0, 720, 720);
+        grad.addColorStop(0, "#4e342e");
+        grad.addColorStop(1, "#795548");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 720, 720);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.roundRect(64, 72, 592, 460, 32);
+        ctx.fill();
+
+        ctx.fillStyle = "#6d4c41";
+        ctx.beginPath();
+        ctx.arc(360, 175, 44, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 7;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(340, 175);
+        ctx.lineTo(355, 190);
+        ctx.lineTo(384, 159);
+        ctx.stroke();
+
+        ctx.fillStyle = "#291815";
+        ctx.font = "bold 30px Inter, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(title, 360, 265);
+
+        ctx.fillStyle = "#5d4037";
+        ctx.font = "bold 26px Inter, sans-serif";
+        ctx.fillText(plat, 360, 315);
+
+        ctx.fillStyle = "#795548";
+        ctx.font = "600 20px Inter, sans-serif";
+        ctx.fillText(subtitle, 360, 360);
+
+        ctx.fillStyle = "#8d6e63";
+        ctx.font = "500 18px Inter, sans-serif";
+        ctx.fillText(WAREHOUSE_LABEL, 360, 445);
+
+        applyReportLoadingWatermark(ctx, 720, 720, {
+            stepLabel: title,
+            plat,
+            driver: extraMeta.driver || "-",
+            rit: extraMeta.rit || "",
+            wave: extraMeta.wave || "",
+            location: extraMeta.location || "Lokasi: -6.404420, 106.951971 (±8 m)"
+        });
+
+        return canvas.toDataURL("image/jpeg", 0.85);
+    } catch (e) {
+        return "";
+    }
+}
+
+const INITIAL_DATA = {
+    selectedDate: getTodayISO(),
+    activeRit: "RIT 1",
+    units: []
+};
+
+let appState = {
+    view: "dashboard",
+    selectedWave: "Wave 1",
+    selectedUnitId: null,
+    pendingUpload: null,
+    data: loadSavedData()
+};
+
+function loadSavedData() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.units)) {
+                return parsed;
+            }
+        }
+    } catch (err) {
+        console.warn("Gagal membaca localStorage:", err);
+    }
+    return JSON.parse(JSON.stringify(INITIAL_DATA));
+}
+
+function persistData() {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.data));
+    } catch (err) {
+        showToast("Penyimpanan lokal penuh. Kurangi ukuran foto.", "warn");
+    }
+}
+
+function formatTanggalIndo(isoDate) {
+    const days = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+    const months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+    const parts = (isoDate || getTodayISO()).split("-");
+    if (parts.length !== 3) return "Hari Ini";
+    const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    if (isNaN(dt.getTime())) return "Hari Ini";
+    return `${days[dt.getDay()]}, ${dt.getDate()} ${months[dt.getMonth()]} ${dt.getFullYear()}`;
+}
+
+function getJamSekarang() {
+    return getTimestampWIB(new Date()).jamMenit;
+}
+
+function getStepCompletedCount(unit) {
+    let n = 0;
+    if (unit.steps.start.done) n++;
+    if (unit.steps.finish.done) n++;
+    if (unit.steps.seal.done) n++;
+    if (unit.steps.asset.done) n++;
+    return n;
+}
+
+function isUnitDone(unit) {
+    return getStepCompletedCount(unit) === 4;
+}
+
+function isUnitRunning(unit) {
+    const c = getStepCompletedCount(unit);
+    return c > 0 && c < 4;
+}
+
+function getTotalPhotosCount() {
+    let count = 0;
+    appState.data.units.forEach(u => {
+        if (u.steps.start.photo) count++;
+        if (u.steps.finish.photo) count++;
+        if (u.steps.seal.photo) count++;
+    });
+    return count;
+}
+
+function showToast(msg, type = "info") {
+    const root = document.getElementById("toastRoot");
+    const bg = type === "warn" ? "bg-amber-700" : (type === "err" ? "bg-red-600" : "bg-[#3e2723]");
+    const box = document.createElement("div");
+    box.className = `${bg} text-white text-xs font-semibold px-4 py-3 rounded-2xl shadow-lg mb-2 transition-opacity duration-200`;
+    box.textContent = msg;
+    root.appendChild(box);
+    setTimeout(() => {
+        box.classList.add("opacity-0");
+        setTimeout(() => box.remove(), 250);
+    }, 3200);
+}
+
+async function syncWebhook(payload, silent = false) {
+    const url = DEFAULT_WEBHOOK_URL;
+    if (!url) return;
+    try {
+        await fetch(url, {
+            method: "POST",
+            mode: "no-cors",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                warehouse: WAREHOUSE_LABEL,
+                tanggal: appState.data.selectedDate,
+                timestamp: new Date().toISOString(),
+                ...payload
+            })
+        });
+        if (!silent) showToast("Data tersinkron ke Google Sheet WH CKD · Cikuda.");
+    } catch (e) {
+        if (!silent) showToast("Gagal mengirim ke Google Sheet, data tetap aman di lokal.", "warn");
+    }
+}
+
+/**
+ * ============================================================================
+ * SINKRONISASI DUA ARAH GOOGLE SHEET (TARIK DATA & KIRIM DATA)
+ * ============================================================================
+ */
+function openSyncModal() {
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-white rounded-[24px] max-w-[400px] w-full p-5 shadow-2xl space-y-4 border border-[#e6ddd5]" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="text-base font-bold text-[#291815]">Sinkronisasi Google Sheet</h3>
+                    <p class="text-xs text-[#795548]">Tanggal: ${formatTanggalIndo(appState.data.selectedDate)}</p>
+                </div>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+
+            <div class="space-y-2.5">
+                <button onclick="pullFromGoogleSheet()"
+                    class="w-full p-3.5 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-[0.99] transition text-left flex items-center gap-3 border border-[#e6ddd5]">
+                    <div class="w-10 h-10 rounded-xl bg-white text-[#4e342e] flex items-center justify-center flex-shrink-0 shadow-xs">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                        </svg>
+                    </div>
+                    <div>
+                        <p class="text-sm font-bold text-[#291815]">Tarik Data (GSheet → Web)</p>
+                        <p class="text-[11.5px] text-[#795548]">Ambil daftar unit & progres terbaru dari Google Sheet</p>
+                    </div>
+                </button>
+
+                <button onclick="pushToGoogleSheet()"
+                    class="w-full p-3.5 rounded-2xl bg-brown-primary hover:bg-[#4e342e] active:scale-[0.99] transition text-left flex items-center gap-3 text-white shadow-sm">
+                    <div class="w-10 h-10 rounded-xl bg-white/15 text-white flex items-center justify-center flex-shrink-0">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                        </svg>
+                    </div>
+                    <div>
+                        <p class="text-sm font-bold">Kirim Data (Web → GSheet)</p>
+                        <p class="text-[11.5px] text-[#e6ccb2]">Unggah semua unit di web (${appState.data.units.length} unit) ke Google Sheet</p>
+                    </div>
+                </button>
+            </div>
+        </div>
+    </div>`;
+}
+
+async function pullFromGoogleSheet() {
+    const baseUrl = DEFAULT_WEBHOOK_URL;
+    if (!baseUrl) return;
+
+    closeModal();
+    const icon = document.getElementById("syncIcon");
+    if (icon) icon.classList.add("animate-spin");
+    showToast("Menarik data dari Google Sheet...");
+
+    try {
+        const sep = baseUrl.includes("?") ? "&" : "?";
+        const fetchUrl = `${baseUrl}${sep}tanggal=${encodeURIComponent(appState.data.selectedDate)}`;
+        const res = await fetch(fetchUrl);
+        const json = await res.json();
+
+        if (json.status === "ok" && Array.isArray(json.units)) {
+            const mergedUnits = json.units.map(remoteUnit => {
+                const localMatch = appState.data.units.find(
+                    u => u.rit === remoteUnit.rit && u.plat === remoteUnit.plat
+                );
+                if (localMatch) {
+                    return {
+                        ...remoteUnit,
+                        id: localMatch.id,
+                        steps: {
+                            start: {
+                                ...remoteUnit.steps.start,
+                                photo: localMatch.steps.start.photo || ""
+                            },
+                            finish: {
+                                ...remoteUnit.steps.finish,
+                                photo: localMatch.steps.finish.photo || ""
+                            },
+                            seal: {
+                                ...remoteUnit.steps.seal,
+                                photo: localMatch.steps.seal.photo || ""
+                            },
+                            asset: remoteUnit.steps.asset.done ? remoteUnit.steps.asset : localMatch.steps.asset
+                        }
+                    };
+                }
+                return remoteUnit;
+            });
+
+            appState.data.units = mergedUnits;
+            persistData();
+            renderApp();
+            showToast(`Berhasil menarik ${mergedUnits.length} unit dari Google Sheet.`);
+        } else {
+            showToast("Format respon Google Sheet tidak sesuai.", "warn");
+        }
+    } catch (err) {
+        showToast("Gagal menarik data. Pastikan Apps Script di-deploy ulang (Anyone).", "err");
+    } finally {
+        if (icon) icon.classList.remove("animate-spin");
+    }
+}
+
+async function pushToGoogleSheet() {
+    const baseUrl = DEFAULT_WEBHOOK_URL;
+    if (!baseUrl) return;
+
+    closeModal();
+    const icon = document.getElementById("syncIcon");
+    if (icon) icon.classList.add("animate-spin");
+    showToast("Mengirim semua unit ke Google Sheet...");
+
+    const cleanUnits = appState.data.units.map(u => ({
+        ...u,
+        steps: {
+            start: { done: u.steps.start.done, time: u.steps.start.time, location: u.steps.start.location },
+            finish: { done: u.steps.finish.done, time: u.steps.finish.time, location: u.steps.finish.location },
+            seal: { done: u.steps.seal.done, time: u.steps.seal.time, location: u.steps.seal.location },
+            asset: u.steps.asset
+        }
+    }));
+
+    try {
+        await syncWebhook({
+            action: "PUSH_ALL_UNITS",
+            units: cleanUnits
+        }, true);
+        showToast(`${cleanUnits.length} unit berhasil dikirim ke Google Sheet.`);
+    } catch (e) {
+        showToast("Gagal mengirim data ke Google Sheet.", "err");
+    } finally {
+        if (icon) icon.classList.remove("animate-spin");
+    }
+}
+
+function goView(view, opts = {}) {
+    appState.view = view;
+    if (opts.wave) appState.selectedWave = opts.wave;
+    if (opts.unitId) appState.selectedUnitId = opts.unitId;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    renderApp();
+}
+
+function renderApp() {
+    const app = document.getElementById("app");
+    if (appState.view === "dashboard") {
+        app.innerHTML = buildDashboardView();
+    } else if (appState.view === "wave_list") {
+        app.innerHTML = buildWaveListView();
+    } else if (appState.view === "unit_detail") {
+        app.innerHTML = buildUnitDetailView();
+    } else if (appState.view === "asset_input") {
+        app.innerHTML = buildAssetInputView();
+    }
+}
+
+/**
+ * ============================================================================
+ * 1. DASHBOARD VIEW
+ * ============================================================================
+ */
+function buildDashboardView() {
+    const ritUnits = appState.data.units.filter(u => u.rit === appState.data.activeRit);
+    const totalUnit = ritUnits.length;
+    const selesaiUnit = ritUnits.filter(isUnitDone).length;
+    const prosesUnit = ritUnits.filter(isUnitRunning).length;
+    const pct = totalUnit > 0 ? Math.round((selesaiUnit / totalUnit) * 100) : 0;
+    const totalPhotos = getTotalPhotosCount();
+
+    const r = 34;
+    const circ = 2 * Math.PI * r;
+    const offset = circ - (pct / 100) * circ;
+
+    const waves = ["Wave 1", "Wave 2", "Wave 3", "Overload"];
+
+    function getWaveMeta(waveName) {
+        const list = ritUnits.filter(u => u.wave === waveName);
+        const done = list.filter(isUnitDone).length;
+        const running = list.filter(isUnitRunning).length;
+        const wPct = list.length > 0 ? Math.round((done / list.length) * 100) : 0;
+
+        if (waveName === "Overload" && list.length === 0) {
+            return {
+                sub: "Muat tambahan di luar jadwal",
+                status: "BELUM MULAI",
+                dot: "bg-[#dc2626]",
+                textCol: "text-[#dc2626]",
+                borderCol: "border-l-[#dc2626]",
+                cardBg: "bg-[#fdf3f3]",
+                barCol: "bg-[#dc2626]",
+                barWidth: 0
+            };
+        }
+        if (list.length > 0 && done === list.length) {
+            return {
+                sub: `${done} dari ${list.length} unit selesai`,
+                status: "SELESAI",
+                dot: "bg-[#16a34a]",
+                textCol: "text-[#15803d]",
+                borderCol: "border-l-[#16a34a]",
+                cardBg: "bg-[#eefaf3]",
+                barCol: "bg-[#16a34a]",
+                barWidth: 100
+            };
+        }
+        if (done > 0 || running > 0) {
+            return {
+                sub: `${done} dari ${list.length} unit selesai`,
+                status: "SEDANG JALAN",
+                dot: "bg-[#b45309]",
+                textCol: "text-[#92400e]",
+                borderCol: "border-l-[#b45309]",
+                cardBg: "bg-[#fef6eb]",
+                barCol: "bg-[#b45309]",
+                barWidth: wPct
+            };
+        }
+        return {
+            sub: `${done} dari ${list.length} unit selesai`,
+            status: "BELUM MULAI",
+            dot: "bg-[#dc2626]",
+            textCol: "text-[#dc2626]",
+            borderCol: "border-l-[#dc2626]",
+            cardBg: "bg-[#fdf3f3]",
+            barCol: "bg-[#dc2626]",
+            barWidth: 0
+        };
+    }
+
+    return `
+    <div>
+        <header class="bg-white px-5 pt-4 pb-3.5 border-b border-[#e6ddd5] flex items-center justify-between">
+            <div>
+                <h1 class="text-[19px] font-bold text-[#291815] tracking-tight leading-snug">${formatTanggalIndo(appState.data.selectedDate)}</h1>
+                <p class="text-[13px] font-medium text-[#795548] mt-0.5">${WAREHOUSE_LABEL}</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="openDateModal()" title="Pilih Tanggal" class="w-10 h-10 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-95 flex items-center justify-center text-[#4e342e] transition">
+                    <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+                        <line x1="16" y1="2" x2="16" y2="6"></line>
+                        <line x1="8" y1="2" x2="8" y2="6"></line>
+                        <line x1="3" y1="10" x2="21" y2="10"></line>
+                    </svg>
+                </button>
+                <button onclick="openSyncModal()" title="Sinkronkan Google Sheet" class="w-10 h-10 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-95 flex items-center justify-center text-[#4e342e] transition">
+                    <svg id="syncIcon" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                </button>
+                <button onclick="openSettingsModal()" title="Pengaturan Data & Export" class="w-10 h-10 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-95 flex items-center justify-center text-[#4e342e] transition">
+                    <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v9m6.364-6.364a9 9 0 11-12.728 0" />
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <main class="px-4 pt-4 space-y-5">
+            <section class="bg-brown-hero rounded-[24px] p-5 text-white shadow-md flex items-center gap-4">
+                <div class="relative w-[84px] h-[84px] flex-shrink-0 flex items-center justify-center">
+                    <svg class="w-full h-full -rotate-90" viewBox="0 0 84 84">
+                        <circle cx="42" cy="42" r="${r}" stroke="rgba(255,255,255,0.22)" stroke-width="7.5" fill="none"></circle>
+                        <circle cx="42" cy="42" r="${r}" stroke="#f5e6d3" stroke-width="7.5" fill="none"
+                            stroke-dasharray="${circ}" stroke-dashoffset="${offset}" stroke-linecap="round"></circle>
+                    </svg>
+                    <span class="absolute text-[17px] font-bold text-[#fffaf5]">${pct}%</span>
+                </div>
+                <div class="flex-1">
+                    <h2 class="text-[16.5px] font-bold leading-snug text-white">
+                        ${selesaiUnit} dari ${totalUnit} unit selesai (${totalPhotos} foto + asset)
+                    </h2>
+                    <p class="text-[12.5px] text-[#e6ccb2] mt-1.5 leading-relaxed">
+                        ${prosesUnit} unit sedang proses loading · Terhubung Google Sheet
+                    </p>
+                </div>
+            </section>
+
+            <section>
+                <button onclick="openAddUnitModal(true)"
+                    class="w-full bg-brown-primary text-white font-bold py-3.5 px-4 rounded-[18px] text-[14.5px] shadow-md active:scale-[0.99] transition flex items-center justify-center gap-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+                    </svg>
+                    <span>+ Input Unit Manual (Driver, Plat & Rute)</span>
+                </button>
+            </section>
+
+            <section>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-[#795548] mb-2 px-0.5">
+                    RIT (OTOMATIS DARI JAM)
+                </p>
+                <div class="bg-[#efe8e1] p-1.5 rounded-[18px] grid grid-cols-3 gap-1">
+                    ${["RIT 1", "RIT 2", "RIT 3"].map(rit => {
+                        const active = appState.data.activeRit === rit;
+                        const cnt = appState.data.units.filter(u => u.rit === rit).length;
+                        return `
+                        <button onclick="setRit('${rit}')"
+                            class="py-2.5 rounded-[14px] text-[14px] font-bold transition ${active ? 'bg-brown-primary text-white shadow-xs' : 'text-[#6d4c41] hover:text-[#291815]'}">
+                            ${rit}${cnt > 0 ? ` (${cnt})` : ''}
+                        </button>`;
+                    }).join("")}
+                </div>
+            </section>
+
+            <section>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-[#795548] mb-2.5 px-0.5">
+                    PILIH WAVE — ${appState.data.activeRit} AKTIF JAM INI
+                </p>
+                <div class="grid grid-cols-2 gap-3.5">
+                    ${waves.map(w => {
+                        const m = getWaveMeta(w);
+                        return `
+                        <div onclick="goView('wave_list', { wave: '${w}' })"
+                            class="${m.cardBg} border-l-[5px] ${m.borderCol} border border-[#e6ddd5] rounded-[18px] p-4 shadow-[0_1px_3px_rgba(62,39,35,0.04)] cursor-pointer active:scale-[0.98] transition flex flex-col justify-between min-h-[136px]">
+                            <div>
+                                <h3 class="text-[16.5px] font-bold text-[#291815]">${w}</h3>
+                                <p class="text-[12.5px] text-[#795548] mt-1 leading-snug">${m.sub}</p>
+                                <div class="flex items-center gap-1.5 mt-2.5">
+                                    <span class="w-2 h-2 rounded-full ${m.dot}"></span>
+                                    <span class="text-[11px] font-bold tracking-wide uppercase ${m.textCol}">${m.status}</span>
+                                </div>
+                            </div>
+                            <div class="w-full h-1.5 bg-black/[0.08] rounded-full overflow-hidden mt-4">
+                                <div class="${m.barCol} h-full rounded-full transition-all duration-300" style="width:${m.barWidth}%"></div>
+                            </div>
+                        </div>`;
+                    }).join("")}
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <div class="px-4 mt-5">
+        <button onclick="openDailyReportModal()"
+            class="w-full bg-white hover:bg-[#f7f2ed] active:scale-[0.99] transition rounded-[20px] px-5 py-4 border border-[#e6ddd5] shadow-[0_1px_4px_rgba(62,39,35,0.04)] flex items-center justify-between">
+            <span class="text-[15px] font-bold text-[#291815]">Laporan hari ini</span>
+            <span class="text-[14px] font-medium text-[#795548] flex items-center gap-1">
+                ${totalPhotos} foto
+                <svg class="w-4 h-4 text-[#8d6e63]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                </svg>
+            </span>
+        </button>
+    </div>
+    `;
+}
+
+function setRit(rit) {
+    appState.data.activeRit = rit;
+    persistData();
+    renderApp();
+}
+
+/**
+ * ============================================================================
+ * 2. DAFTAR UNIT PER WAVE
+ * ============================================================================
+ */
+function buildWaveListView() {
+    const waveSchedule = {
+        "Wave 1": "06:00–11:59",
+        "Wave 2": "12:00–15:59",
+        "Wave 3": "16:00–20:59",
+        "Overload": "Muat tambahan di luar jadwal"
+    };
+    const units = appState.data.units.filter(
+        u => u.rit === appState.data.activeRit && u.wave === appState.selectedWave
+    );
+
+    return `
+    <div class="flex flex-col min-h-[calc(100vh-24px)] justify-between">
+        <div>
+            <header class="bg-white px-4 py-3.5 border-b border-[#e6ddd5] flex items-center gap-3.5 sticky top-0 z-10">
+                <button onclick="goView('dashboard')" class="w-10 h-10 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-95 flex items-center justify-center text-[#291815] transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+                    </svg>
+                </button>
+                <div>
+                    <h1 class="text-[17px] font-bold text-[#291815] leading-tight">${appState.data.activeRit} · ${appState.selectedWave}</h1>
+                    <p class="text-[13px] text-[#795548] mt-0.5">${waveSchedule[appState.selectedWave] || "06:00–11:59"}</p>
+                </div>
+            </header>
+
+            <div class="p-4 space-y-3">
+                ${units.length === 0 ? `
+                    <div class="bg-white rounded-[20px] p-8 text-center border border-[#e6ddd5]">
+                        <p class="text-sm font-bold text-[#291815]">Belum ada unit pada ${appState.data.activeRit} · ${appState.selectedWave}</p>
+                        <p class="text-xs text-[#795548] mt-1">Gunakan tombol di bawah untuk menambah unit manual atau tarik data dari Google Sheet.</p>
+                    </div>
+                ` : units.map(unit => {
+                    const done = getStepCompletedCount(unit);
+                    let badgeCls = "bg-[#fdf3f3] text-[#dc2626]";
+                    let badgeTxt = "Belum Mulai";
+                    if (done === 4) {
+                        badgeCls = "bg-[#dcfce7] text-[#15803d]";
+                        badgeTxt = "✓ Selesai 4/4";
+                    } else if (done > 0) {
+                        badgeCls = "bg-[#fef3c7] text-[#b45309]";
+                        badgeTxt = `Proses ${done}/4`;
+                    }
+                    const ruteStr = unit.rute.length > 3
+                        ? `${unit.rute[0]} - ${unit.rute[1]} - ${unit.rute[2]} - ...`
+                        : unit.rute.join(" - ");
+
+                    return `
+                    <div onclick="goView('unit_detail', { unitId: '${unit.id}' })"
+                        class="bg-white rounded-[20px] px-4 py-3.5 border border-[#e6ddd5] shadow-[0_1px_3px_rgba(62,39,35,0.04)] active:scale-[0.99] transition cursor-pointer flex items-center justify-between gap-2">
+                        <div class="min-w-0 flex-1">
+                            <h3 class="text-[15.5px] font-bold text-[#291815] tracking-tight">${unit.plat} · ${unit.jenis}</h3>
+                            <p class="text-[12.5px] text-[#795548] mt-1 truncate">${unit.driver} · ${ruteStr}</p>
+                        </div>
+                        <div class="flex flex-col items-end gap-1.5 flex-shrink-0">
+                            <span class="${badgeCls} text-[11.5px] font-bold px-2.5 py-1 rounded-full">${badgeTxt}</span>
+                            <span class="bg-[#f5efe9] text-[#5d4037] text-[11px] font-bold px-2.5 py-0.5 rounded-full uppercase">${unit.vendor}</span>
+                        </div>
+                    </div>`;
+                }).join("")}
+            </div>
+        </div>
+
+        <div class="px-4 pt-4">
+            <button onclick="openAddUnitModal(false)"
+                class="w-full bg-brown-primary text-white active:scale-[0.99] transition rounded-[18px] py-3.5 px-4 shadow-md text-[14.5px] font-bold">
+                + Unit manual / overload
+            </button>
+        </div>
+    </div>
+    `;
+}
+
+/**
+ * ============================================================================
+ * 3. DETAIL UNIT
+ * ============================================================================
+ */
+function buildUnitDetailView() {
+    const unit = appState.data.units.find(u => u.id === appState.selectedUnitId);
+    if (!unit) {
+        goView("dashboard");
+        return "";
+    }
+
+    const doneCount = getStepCompletedCount(unit);
+    const startInfo = unit.steps.start.done
+        ? `Start loading ${unit.steps.start.time} · ${WAREHOUSE_LABEL}`
+        : `Belum mulai loading · ${unit.rit} · ${unit.wave}`;
+
+    const steps = [
+        { key: "start", title: "1. Start Loading", data: unit.steps.start, isAsset: false },
+        { key: "finish", title: "2. Selesai Loading", data: unit.steps.finish, isAsset: false },
+        { key: "seal", title: "3. Foto Seal", data: unit.steps.seal, isAsset: false },
+        { key: "asset", title: "4. Input Asset per HUB", data: unit.steps.asset, isAsset: true }
+    ];
+
+    return `
+    <div class="flex flex-col min-h-[calc(100vh-24px)] justify-between">
+        <div>
+            <header class="bg-white px-4 py-3.5 border-b border-[#e6ddd5] flex items-center justify-between sticky top-0 z-10">
+                <div class="flex items-center gap-3.5">
+                    <button onclick="goView('wave_list', { wave: '${unit.wave}' })" class="w-10 h-10 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-95 flex items-center justify-center text-[#291815] transition">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+                        </svg>
+                    </button>
+                    <div>
+                        <h1 class="text-[17px] font-bold text-[#291815] leading-tight">${unit.plat} · ${unit.jenis}</h1>
+                        <p class="text-[13px] text-[#795548] mt-0.5">${unit.rit} · ${unit.wave}</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <button onclick="openEditUnitModal('${unit.id}')" title="Edit Data Unit"
+                        class="w-9 h-9 rounded-xl bg-[#f5efe9] hover:bg-[#ebe1d8] text-[#4e342e] flex items-center justify-center transition">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                        </svg>
+                    </button>
+                    <button onclick="shareAllUnitPhotosToWhatsApp('${unit.id}')" title="Kirim Semua Foto Unit ke WhatsApp"
+                        class="bg-[#22c55e] hover:bg-[#16a34a] active:scale-95 text-white text-[11.5px] font-bold px-3 py-2 rounded-xl flex items-center gap-1 shadow-xs transition">
+                        <span>Kirim Foto</span>
+                    </button>
+                </div>
+            </header>
+
+            <div class="p-4 space-y-3.5">
+                <div class="bg-brown-hero rounded-[22px] p-5 text-white shadow-md">
+                    <h2 class="text-[20px] font-extrabold tracking-tight uppercase">${unit.driver}</h2>
+                    <p class="text-[13px] text-[#f3d5b5] mt-1 font-medium">${unit.rute.join(" - ")} · ${unit.vendor}</p>
+                    <p class="text-[12.5px] text-[#e6ccb2] mt-2">${startInfo}</p>
+                    <div class="grid grid-cols-4 gap-2 mt-4">
+                        ${[0, 1, 2, 3].map(i => `
+                            <div class="h-1.5 rounded-full ${i < doneCount ? 'bg-[#f5e6d3]' : 'bg-white/25'}"></div>
+                        `).join("")}
+                    </div>
+                </div>
+
+                <div class="space-y-3">
+                    ${steps.map(st => {
+                        const isDone = st.data.done;
+                        const hasPhoto = Boolean(st.data.photo);
+                        const cardCls = isDone ? "bg-[#f8f3ee] border-[#d7b89c]" : "bg-white border-[#e6ddd5]";
+                        const statusTxt = isDone
+                            ? `Terkirim ${st.data.time}`
+                            : (st.isAsset ? "Belum · Tap untuk isi HUB" : "Belum · Tap untuk ambil foto");
+
+                        const thumbAction = st.isAsset
+                            ? `goView('asset_input', { unitId: '${unit.id}' })`
+                            : `openCameraForStep('${unit.id}', '${st.key}')`;
+
+                        const lihatAction = st.isAsset
+                            ? `goView('asset_input', { unitId: '${unit.id}' })`
+                            : (hasPhoto ? `openPhotoModal('${unit.id}', '${st.key}')` : `openCameraForStep('${unit.id}', '${st.key}')`);
+
+                        return `
+                        <div class="${cardCls} border rounded-[20px] p-3.5 flex items-center justify-between gap-3 transition">
+                            <div onclick="${thumbAction}"
+                                class="w-[62px] h-[62px] rounded-[16px] flex-shrink-0 overflow-hidden cursor-pointer flex items-center justify-center ${hasPhoto ? 'bg-[#efe4d8]' : 'bg-[#f5efe9] border border-dashed border-[#cbb8a6]'}">
+                                ${hasPhoto ? `
+                                    <img src="${st.data.photo}" alt="${st.title}" class="w-full h-full object-cover">
+                                ` : `
+                                    <svg class="w-6 h-6 text-[#8d6e63]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                        ${st.isAsset
+                                            ? '<path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />'
+                                            : '<path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" /><circle cx="12" cy="13" r="3" />'
+                                        }
+                                    </svg>
+                                `}
+                            </div>
+
+                            <div onclick="${thumbAction}" class="flex-1 min-w-0 cursor-pointer">
+                                <h3 class="text-[15px] font-bold text-[#291815] leading-snug">${st.title}</h3>
+                                <p class="text-[12.5px] ${isDone ? 'text-[#6d4c41] font-medium' : 'text-[#dc2626]'} mt-0.5">${statusTxt}</p>
+                            </div>
+
+                            <div class="flex flex-col items-end gap-1.5 flex-shrink-0">
+                                <button onclick="shareStepToWhatsApp('${unit.id}', '${st.key}')"
+                                    class="bg-[#22c55e] hover:bg-[#16a34a] active:scale-95 text-white text-[12px] font-bold px-3.5 py-1.5 rounded-full flex items-center gap-1.5 shadow-xs transition">
+                                    <span>WA</span>
+                                </button>
+                                <button onclick="${lihatAction}"
+                                    class="${isDone ? 'bg-[#ebe1d8] text-[#4e342e]' : 'bg-[#f5efe9] text-[#6d4c41]'} text-[11.5px] font-bold px-3.5 py-1 rounded-full transition">
+                                    Lihat
+                                </button>
+                            </div>
+                        </div>`;
+                    }).join("")}
+                </div>
+            </div>
+        </div>
+
+        <div class="px-4 pt-3 space-y-2">
+            <button onclick="goView('wave_list', { wave: '${unit.wave}' })"
+                class="w-full bg-white hover:bg-[#f7f2ed] active:scale-[0.99] transition rounded-[18px] py-3.5 px-4 border border-[#e6ddd5] shadow-[0_1px_3px_rgba(62,39,35,0.03)] text-[14.5px] font-bold text-[#291815]">
+                ‹ Kembali ke daftar unit
+            </button>
+            <button onclick="openDeleteUnitConfirm('${unit.id}')"
+                class="w-full bg-red-50 hover:bg-red-100 active:scale-[0.99] transition rounded-[18px] py-3 px-4 border border-red-200/80 text-[13px] font-bold text-[#dc2626]">
+                Hapus Unit Ini
+            </button>
+        </div>
+    </div>
+    `;
+}
+
+/**
+ * ============================================================================
+ * 4. INPUT ASSET PER HUB
+ * ============================================================================
+ */
+function buildAssetInputView() {
+    const unit = appState.data.units.find(u => u.id === appState.selectedUnitId);
+    if (!unit) {
+        goView("dashboard");
+        return "";
+    }
+    if (!unit.steps.asset.hubs || unit.steps.asset.hubs.length === 0) {
+        unit.steps.asset.hubs = unit.rute.map(code => ({
+            code, k2002: 0, k2004: 0, k2010: 0, cooler: 0, styrofoam: 0
+        }));
+    }
+    const hubs = unit.steps.asset.hubs;
+
+    return `
+    <div class="flex flex-col min-h-[calc(100vh-24px)] justify-between">
+        <div>
+            <header class="bg-white px-4 py-3.5 border-b border-[#e6ddd5] flex items-center gap-3.5 sticky top-0 z-10">
+                <button onclick="goView('unit_detail', { unitId: '${unit.id}' })" class="w-10 h-10 rounded-2xl bg-[#f5efe9] hover:bg-[#ebe1d8] active:scale-95 flex items-center justify-center text-[#291815] transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+                    </svg>
+                </button>
+                <div>
+                    <h1 class="text-[17px] font-bold text-[#291815] leading-tight">${unit.plat} · ${unit.jenis}</h1>
+                    <p class="text-[13px] text-[#795548] mt-0.5">${unit.rit} · ${unit.wave}</p>
+                </div>
+            </header>
+
+            <div class="p-4 space-y-4">
+                <div class="bg-brown-hero rounded-[22px] p-5 text-white shadow-md">
+                    <h2 class="text-[19px] font-bold tracking-tight">Input Asset — ${unit.plat}</h2>
+                    <p class="text-[13px] text-[#f3d5b5] mt-1">Rute ${unit.rute.join(" - ")}</p>
+                    <p class="text-[12.5px] text-[#e6ccb2] mt-2">${hubs.length} HUB · isi jumlah keranjang untuk masing-masing HUB</p>
+                </div>
+
+                ${hubs.map((hub, idx) => {
+                    const pcs = (Number(hub.k2002) || 0) + (Number(hub.k2004) || 0) + (Number(hub.k2010) || 0) + (Number(hub.cooler) || 0) + (Number(hub.styrofoam) || 0);
+                    return `
+                    <div class="bg-white rounded-[22px] p-4 border border-[#e6ddd5] shadow-[0_1px_4px_rgba(62,39,35,0.04)] space-y-3.5">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-[16px] font-extrabold text-[#291815]">HUB ${idx + 1} · ${hub.code}</h3>
+                            <span id="pcs-badge-${idx}" class="bg-[#f3ece4] text-[#5d4037] text-[12px] font-bold px-3 py-1 rounded-full">${pcs} pcs</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-3">
+                            ${[
+                                ["k2002", "KERANJANG 2002", hub.k2002],
+                                ["k2004", "KERANJANG 2004", hub.k2004],
+                                ["k2010", "KERANJANG 2010", hub.k2010],
+                                ["cooler", "COOLER BOX", hub.cooler]
+                            ].map(([field, lbl, val]) => `
+                                <div>
+                                    <label class="block text-[11px] font-bold uppercase tracking-wide text-[#795548] mb-1.5">${lbl}</label>
+                                    <input type="number" min="0" inputmode="numeric" value="${val}"
+                                        onfocus="if(this.value==='0')this.value=''"
+                                        onblur="if(this.value==='')this.value='0'"
+                                        oninput="onHubAssetChange('${unit.id}', ${idx}, '${field}', this.value)"
+                                        class="w-full h-[54px] bg-[#f5efe9] focus:bg-white focus:ring-2 focus:ring-[#5d4037] rounded-[16px] text-center text-[18px] font-bold text-[#291815] outline-none transition">
+                                </div>
+                            `).join("")}
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold uppercase tracking-wide text-[#795548] mb-1.5">STYROFOAM</label>
+                            <input type="number" min="0" inputmode="numeric" value="${hub.styrofoam}"
+                                onfocus="if(this.value==='0')this.value=''"
+                                onblur="if(this.value==='')this.value='0'"
+                                oninput="onHubAssetChange('${unit.id}', ${idx}, 'styrofoam', this.value)"
+                                class="w-full h-[54px] bg-[#f5efe9] focus:bg-white focus:ring-2 focus:ring-[#5d4037] rounded-[16px] text-center text-[18px] font-bold text-[#291815] outline-none transition">
+                        </div>
+                    </div>`;
+                }).join("")}
+            </div>
+        </div>
+
+        <div class="px-4 pt-3">
+            <button onclick="saveUnitAsset('${unit.id}')"
+                class="w-full bg-brown-primary text-white font-bold py-4 px-5 rounded-[18px] text-[15px] shadow-md active:scale-[0.99] transition">
+                Simpan Asset & Kirim ke Google Sheet
+            </button>
+        </div>
+    </div>
+    `;
+}
+
+function onHubAssetChange(unitId, idx, field, raw) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+    const val = Math.max(0, parseInt(raw || "0", 10) || 0);
+    unit.steps.asset.hubs[idx][field] = val;
+    const h = unit.steps.asset.hubs[idx];
+    const total = h.k2002 + h.k2004 + h.k2010 + h.cooler + h.styrofoam;
+    const badge = document.getElementById(`pcs-badge-${idx}`);
+    if (badge) badge.textContent = `${total} pcs`;
+}
+
+function saveUnitAsset(unitId) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+    const jam = getJamSekarang();
+    unit.steps.asset.done = true;
+    unit.steps.asset.time = jam;
+    persistData();
+    syncWebhook({
+        action: "SAVE_ASSET",
+        rit: unit.rit,
+        wave: unit.wave,
+        plat: unit.plat,
+        jenis: unit.jenis,
+        driver: unit.driver,
+        vendor: unit.vendor,
+        rute: unit.rute.join(" - "),
+        waktuAsset: jam,
+        hubs: unit.steps.asset.hubs
+    }, false);
+    goView("unit_detail", { unitId: unit.id });
+}
+
+function openCameraForStep(unitId, stepKey) {
+    appState.pendingUpload = { unitId, stepKey };
+    const input = document.getElementById("cameraInput");
+    input.value = "";
+    input.click();
+}
+
+document.getElementById("cameraInput").addEventListener("change", function(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !appState.pendingUpload) return;
+
+    const { unitId, stepKey } = appState.pendingUpload;
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+
+    const reader = new FileReader();
+    reader.onload = function(ev) {
+        const img = new Image();
+        img.onload = async function() {
+            showToast("Memproses timestamp & lokasi...");
+            const locationStr = await fetchCurrentLocation();
+
+            const canvas = document.createElement("canvas");
+            const maxSide = 1024;
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+                if (w >= h) {
+                    h = Math.round((h * maxSide) / w);
+                    w = maxSide;
+                } else {
+                    w = Math.round((w * maxSide) / h);
+                    h = maxSide;
+                }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+
+            const labels = { start: "1. Start Loading", finish: "2. Selesai Loading", seal: "3. Foto Seal" };
+            applyReportLoadingWatermark(ctx, w, h, {
+                stepLabel: labels[stepKey],
+                plat: unit.plat,
+                driver: unit.driver,
+                rit: unit.rit,
+                wave: unit.wave,
+                location: locationStr
+            });
+
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+
+            const jam = getJamSekarang();
+            unit.steps[stepKey].done = true;
+            unit.steps[stepKey].time = jam;
+            unit.steps[stepKey].photo = dataUrl;
+            unit.steps[stepKey].location = locationStr;
+            persistData();
+            renderApp();
+
+            syncWebhook({
+                action: "UPLOAD_STEP_PHOTO",
+                step: labels[stepKey],
+                rit: unit.rit,
+                wave: unit.wave,
+                plat: unit.plat,
+                driver: unit.driver,
+                waktu: jam,
+                lokasi: locationStr,
+                photoBase64: dataUrl
+            }, true);
+            showToast(`${labels[stepKey]} (${jam}) + ${WATERMARK_LABEL} tersimpan!`);
+        };
+        img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+});
+
+async function dataUrlToFile(dataUrl, filename) {
+    if (!dataUrl) return null;
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    const mime = blob.type || "image/jpeg";
+    const ext = mime.includes("png") ? "png" : "jpg";
+    return new File([blob], `${filename}.${ext}`, { type: mime });
+}
+
+function downloadImageFile(file) {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function buildWhatsAppReportText(unit, stepKey) {
+    const names = {
+        start: "1. Start Loading",
+        finish: "2. Selesai Loading",
+        seal: "3. Foto Seal",
+        asset: "4. Input Asset per HUB"
+    };
+    const st = unit.steps[stepKey];
+    const waktuStr = st.done ? `Terkirim ${st.time}` : "Belum";
+
+    let hubText = "";
+    if (stepKey === "asset" || unit.steps.asset.done) {
+        const hubs = unit.steps.asset.hubs || [];
+        hubText = "\n*Asset per HUB:*\n" + hubs.map((h, i) =>
+            `• HUB ${i + 1} (${h.code}): K2002=${h.k2002}, K2004=${h.k2004}, K2010=${h.k2010}, Cooler=${h.cooler}, Styrofoam=${h.styrofoam}`
+        ).join("\n");
+    }
+
+    const locLine = st.location ? `\n${st.location}` : "";
+
+    return `*${WATERMARK_LABEL.toUpperCase()} - ${WAREHOUSE_LABEL}*\n` +
+        `Tanggal: ${formatTanggalIndo(appState.data.selectedDate)}\n` +
+        `${unit.rit} · ${unit.wave}\n` +
+        `Unit: ${unit.plat} · ${unit.jenis}\n` +
+        `Driver: ${unit.driver} (${unit.vendor})\n` +
+        `Rute: ${unit.rute.join(" - ")}\n` +
+        `Tahap: *${names[stepKey]}*\n` +
+        `Status: ${waktuStr}${locLine}${hubText}`;
+}
+
+function buildWhatsAppUrl(text) {
+    return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+async function shareStepToWhatsApp(unitId, stepKey) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+
+    const text = buildWhatsAppReportText(unit, stepKey);
+    let photoData = unit.steps[stepKey].photo;
+
+    if (!photoData && stepKey !== "asset") {
+        photoData = generateSampleCanvasPhoto(
+            stepKey === "start" ? "1. Start Loading" : (stepKey === "finish" ? "2. Selesai Loading" : "3. Foto Seal"),
+            getJamSekarang(),
+            unit.plat,
+            { driver: unit.driver, rit: unit.rit, wave: unit.wave, location: unit.steps[stepKey].location }
+        );
+    }
+
+    const safePlat = unit.plat.replace(/\s+/g, "_");
+    const file = photoData ? await dataUrlToFile(photoData, `${safePlat}_${stepKey}`) : null;
+
+    if (file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+            await navigator.share({
+                title: `${unit.plat} - ${stepKey}`,
+                text,
+                files: [file]
+            });
+            showToast("Foto & pesan berhasil dibagikan ke WhatsApp.");
+            return;
+        } catch (err) {
+            if (err && err.name === "AbortError") {
+                showToast("Berbagi dibatalkan.", "warn");
+                return;
+            }
+        }
+    }
+
+    if (file) {
+        downloadImageFile(file);
+        showToast("File foto diunduh. Lampirkan foto pada chat WhatsApp yang terbuka.");
+    }
+    window.open(buildWhatsAppUrl(text), "_blank");
+}
+
+async function shareAllUnitPhotosToWhatsApp(unitId) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+
+    const safePlat = unit.plat.replace(/\s+/g, "_");
+    const stepOrder = [
+        ["start", "1. Start Loading"],
+        ["finish", "2. Selesai Loading"],
+        ["seal", "3. Foto Seal"]
+    ];
+    const files = [];
+
+    for (const [key, label] of stepOrder) {
+        const src = unit.steps[key].photo || generateSampleCanvasPhoto(
+            label,
+            unit.steps[key].time || getJamSekarang(),
+            unit.plat,
+            { driver: unit.driver, rit: unit.rit, wave: unit.wave, location: unit.steps[key].location }
+        );
+        const f = await dataUrlToFile(src, `${safePlat}_${key}`);
+        if (f) files.push(f);
+    }
+
+    const msg = `*${WATERMARK_LABEL.toUpperCase()} - ${WAREHOUSE_LABEL}*\n` +
+        `Tanggal: ${formatTanggalIndo(appState.data.selectedDate)}\n` +
+        `${unit.rit} · ${unit.wave}\n` +
+        `Unit: ${unit.plat} · ${unit.jenis}\n` +
+        `Driver: ${unit.driver} (${unit.vendor})\n` +
+        `Rute: ${unit.rute.join(" - ")}\n` +
+        `1. Start Loading: ${unit.steps.start.done ? unit.steps.start.time : "Belum"}\n` +
+        `2. Selesai Loading: ${unit.steps.finish.done ? unit.steps.finish.time : "Belum"}\n` +
+        `3. Foto Seal: ${unit.steps.seal.done ? unit.steps.seal.time : "Belum"}`;
+
+    if (files.length > 0 && navigator.share && navigator.canShare && navigator.canShare({ files })) {
+        try {
+            await navigator.share({
+                title: `Foto Loading ${unit.plat}`,
+                text: msg,
+                files
+            });
+            showToast(`${files.length} foto unit dibagikan ke WhatsApp.`);
+            return;
+        } catch (err) {
+            if (err && err.name === "AbortError") return;
+        }
+    }
+
+    files.forEach(f => downloadImageFile(f));
+    showToast(`${files.length} foto diunduh. Kirim ke WhatsApp yang terbuka.`);
+    window.open(buildWhatsAppUrl(msg), "_blank");
+}
+
+function closeModal() {
+    document.getElementById("modalRoot").innerHTML = "";
+}
+
+function openPhotoModal(unitId, stepKey) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+    const titles = { start: "1. Start Loading", finish: "2. Selesai Loading", seal: "3. Foto Seal" };
+    const st = unit.steps[stepKey];
+
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-white rounded-[24px] max-w-[400px] w-full overflow-hidden shadow-2xl border border-[#e6ddd5]" onclick="event.stopPropagation()">
+            <div class="p-4 border-b border-[#e6ddd5] flex items-center justify-between">
+                <div>
+                    <h3 class="font-bold text-[#291815] text-base">${titles[stepKey]}</h3>
+                    <p class="text-xs text-[#795548]">${unit.plat} · ${st.time || "Tersimpan"} · ${WATERMARK_LABEL}</p>
+                </div>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+            <div class="p-4 bg-[#fcfaf8] flex justify-center">
+                <img src="${st.photo}" alt="Foto Bukti" class="max-h-[340px] rounded-2xl object-contain shadow-xs">
+            </div>
+            <div class="p-4 grid grid-cols-3 gap-2">
+                <button onclick="closeModal(); openCameraForStep('${unit.id}', '${stepKey}')" class="py-2.5 px-2 rounded-xl bg-[#f5efe9] text-[#4e342e] text-xs font-bold">Ganti Foto</button>
+                <button onclick="shareStepToWhatsApp('${unit.id}', '${stepKey}')" class="py-2.5 px-2 rounded-xl bg-[#22c55e] text-white text-xs font-bold">Kirim WA</button>
+                <button onclick="closeModal()" class="py-2.5 px-2 rounded-xl bg-brown-primary text-white text-xs font-bold">Tutup</button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function openDailyReportModal() {
+    const photos = [];
+    appState.data.units.forEach(u => {
+        [["start", "Start"], ["finish", "Selesai"], ["seal", "Seal"]].forEach(([k, lbl]) => {
+            if (u.steps[k].photo) {
+                photos.push({ unitId: u.id, stepKey: k, plat: u.plat, lbl, time: u.steps[k].time, src: u.steps[k].photo });
+            }
+        });
+    });
+
+    const ritUnits = appState.data.units.filter(u => u.rit === appState.data.activeRit);
+    const doneCnt = ritUnits.filter(isUnitDone).length;
+
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="closeModal()">
+        <div class="bg-white rounded-t-[28px] sm:rounded-[24px] max-w-[460px] w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden" onclick="event.stopPropagation()">
+            <div class="p-4 border-b border-[#e6ddd5] flex items-center justify-between">
+                <div>
+                    <h3 class="text-[17px] font-bold text-[#291815]">Laporan Hari Ini · ${WAREHOUSE_LABEL}</h3>
+                    <p class="text-xs text-[#795548]">${formatTanggalIndo(appState.data.selectedDate)} · ${doneCnt}/${ritUnits.length} unit selesai (${photos.length} foto)</p>
+                </div>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+
+            <div class="p-4 overflow-y-auto space-y-4 flex-1">
+                ${photos.length === 0 ? `
+                    <div class="bg-[#fcfaf8] rounded-2xl p-6 text-center border border-[#e6ddd5]">
+                        <p class="text-sm font-bold text-[#291815]">0 foto terkumpul hari ini</p>
+                        <p class="text-xs text-[#795548] mt-1">Tambahkan unit manual lalu buka unit untuk mengambil foto Start Loading, Selesai Loading, dan Foto Seal.</p>
+                    </div>
+                ` : `
+                    <div class="grid grid-cols-3 gap-2.5">
+                        ${photos.map(p => `
+                            <div onclick="closeModal(); openPhotoModal('${p.unitId}', '${p.stepKey}')" class="bg-[#fcfaf8] rounded-xl overflow-hidden border border-[#e6ddd5] cursor-pointer">
+                                <img src="${p.src}" class="w-full h-24 object-cover" alt="${p.plat}">
+                                <div class="p-1.5">
+                                    <p class="text-[11px] font-bold text-[#291815] truncate">${p.plat}</p>
+                                    <p class="text-[10px] text-[#795548]">${p.lbl} · ${p.time}</p>
+                                </div>
+                            </div>
+                        `).join("")}
+                    </div>
+                `}
+
+                <div class="space-y-2">
+                    <p class="text-[11px] font-bold uppercase text-[#8d6e63]">Ringkasan Unit (${appState.data.activeRit})</p>
+                    ${ritUnits.length === 0 ? `
+                        <p class="text-xs text-[#795548] bg-[#fcfaf8] border border-[#e6ddd5] rounded-xl p-3.5 text-center">Belum ada unit pada ${appState.data.activeRit}.</p>
+                    ` : ritUnits.map(u => {
+                        const c = getStepCompletedCount(u);
+                        return `
+                        <div onclick="closeModal(); goView('unit_detail', { unitId: '${u.id}' })" class="flex items-center justify-between bg-[#fcfaf8] border border-[#e6ddd5] px-3.5 py-2.5 rounded-xl cursor-pointer">
+                            <div>
+                                <p class="text-xs font-bold text-[#291815]">${u.plat} · ${u.driver}</p>
+                                <p class="text-[11px] text-[#795548]">${u.wave} · ${u.rute.join(" - ")}</p>
+                            </div>
+                            <span class="text-[11px] font-bold px-2.5 py-1 rounded-full ${c === 4 ? 'bg-emerald-100 text-emerald-700' : 'bg-[#f5efe9] text-[#5d4037]'}">${c}/4</span>
+                        </div>`;
+                    }).join("")}
+                </div>
+            </div>
+
+            <div class="p-4 border-t border-[#e6ddd5] grid grid-cols-2 gap-2.5 bg-white">
+                <button onclick="downloadReportCSV()" class="py-3 px-4 rounded-xl bg-[#f5efe9] hover:bg-[#ebe1d8] text-[#4e342e] text-xs font-bold">
+                    Unduh CSV Sheet
+                </button>
+                <button onclick="pushToGoogleSheet()" class="py-3 px-4 rounded-xl bg-brown-primary text-white text-xs font-bold">
+                    Kirim ke Google Sheet
+                </button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function openAddUnitModal(fromDashboard = false) {
+    const defaultRit = appState.data.activeRit || "RIT 1";
+    const defaultWave = fromDashboard ? "Wave 1" : (appState.selectedWave || "Wave 1");
+
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="closeModal()">
+        <div class="bg-white rounded-t-[28px] sm:rounded-[24px] max-w-[460px] w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="text-[17px] font-bold text-[#291815]">Input Unit Manual</h3>
+                    <p class="text-xs text-[#795548]">Masukkan nama driver, nomor plat, dan rute pengiriman</p>
+                </div>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+
+            <div class="space-y-3">
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Pilih RIT</label>
+                        <select id="mRit" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold text-[#291815] outline-none focus:ring-2 focus:ring-[#5d4037]">
+                            <option value="RIT 1" ${defaultRit === "RIT 1" ? "selected" : ""}>RIT 1</option>
+                            <option value="RIT 2" ${defaultRit === "RIT 2" ? "selected" : ""}>RIT 2</option>
+                            <option value="RIT 3" ${defaultRit === "RIT 3" ? "selected" : ""}>RIT 3</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Pilih Wave</label>
+                        <select id="mWave" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold text-[#291815] outline-none focus:ring-2 focus:ring-[#5d4037]">
+                            <option value="Wave 1" ${defaultWave === "Wave 1" ? "selected" : ""}>Wave 1</option>
+                            <option value="Wave 2" ${defaultWave === "Wave 2" ? "selected" : ""}>Wave 2</option>
+                            <option value="Wave 3" ${defaultWave === "Wave 3" ? "selected" : ""}>Wave 3</option>
+                            <option value="Overload" ${defaultWave === "Overload" ? "selected" : ""}>Overload</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Nama Driver</label>
+                    <input id="mDriver" type="text" placeholder="Contoh: IMAM NOVIANDI"
+                        class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                </div>
+
+                <div class="grid grid-cols-3 gap-2">
+                    <div class="col-span-2">
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Nomor Plat</label>
+                        <input id="mPlat" type="text" placeholder="Contoh: B 9042 TXZ"
+                            class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Tipe Unit</label>
+                        <select id="mJenis" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold outline-none focus:ring-2 focus:ring-[#5d4037]">
+                            <option value="CDDS">CDDS</option>
+                            <option value="CDDL">CDDL</option>
+                            <option value="CDEL">CDEL</option>
+                            <option value="CDD">CDD</option>
+                            <option value="CDE">CDE</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Rute / HUB (Pisahkan dengan - atau spasi)</label>
+                    <input id="mRute" type="text" placeholder="Contoh: CT2 - SMN - MRY - RDS"
+                        class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Vendor (Opsional)</label>
+                    <input id="mVendor" type="text" value="BIFORST" placeholder="BIFORST / AKL LK / COLDSPACE"
+                        class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                </div>
+            </div>
+
+            <button onclick="saveNewUnit()" class="w-full bg-brown-primary text-white font-bold py-3.5 rounded-2xl text-sm shadow-md active:scale-[0.99] transition">
+                Simpan & Tambah Unit
+            </button>
+        </div>
+    </div>`;
+}
+
+function saveNewUnit() {
+    const rit = document.getElementById("mRit").value;
+    const wave = document.getElementById("mWave").value;
+    const plat = (document.getElementById("mPlat").value || "").trim().toUpperCase();
+    const jenis = document.getElementById("mJenis").value;
+    const driver = (document.getElementById("mDriver").value || "").trim().toUpperCase();
+    const ruteRaw = (document.getElementById("mRute").value || "").trim().toUpperCase();
+    const vendor = (document.getElementById("mVendor").value || "BIFORST").trim().toUpperCase();
+
+    if (!driver || !plat || !ruteRaw) {
+        showToast("Lengkapi Nama Driver, Nomor Plat, dan Rute.", "warn");
+        return;
+    }
+
+    const ruteArr = ruteRaw.split(/[-,\s]+/).filter(Boolean);
+    const newId = "ckd-man-" + Date.now();
+
+    appState.data.activeRit = rit;
+    appState.selectedWave = wave;
+    appState.data.units.push({
+        id: newId,
+        rit,
+        wave,
+        plat,
+        jenis,
+        driver,
+        rute: ruteArr,
+        vendor,
+        steps: createFreshSteps(ruteArr)
+    });
+
+    persistData();
+    syncWebhook({
+        action: "ADD_UNIT",
+        rit,
+        wave,
+        plat,
+        jenis,
+        driver,
+        vendor,
+        rute: ruteArr.join(" - ")
+    }, true);
+
+    closeModal();
+    goView("wave_list", { wave });
+    showToast(`Unit ${plat} (${driver}) ditambahkan ke ${rit} · ${wave}.`);
+}
+
+function openEditUnitModal(unitId) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="closeModal()">
+        <div class="bg-white rounded-t-[28px] sm:rounded-[24px] max-w-[460px] w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="text-[17px] font-bold text-[#291815]">Edit Data Unit</h3>
+                    <p class="text-xs text-[#795548]">Perbarui RIT, Wave, Driver, Plat, atau Rute</p>
+                </div>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+
+            <div class="space-y-3">
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">RIT</label>
+                        <select id="eRit" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold text-[#291815] outline-none">
+                            <option value="RIT 1" ${unit.rit === "RIT 1" ? "selected" : ""}>RIT 1</option>
+                            <option value="RIT 2" ${unit.rit === "RIT 2" ? "selected" : ""}>RIT 2</option>
+                            <option value="RIT 3" ${unit.rit === "RIT 3" ? "selected" : ""}>RIT 3</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Wave</label>
+                        <select id="eWave" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold text-[#291815] outline-none">
+                            <option value="Wave 1" ${unit.wave === "Wave 1" ? "selected" : ""}>Wave 1</option>
+                            <option value="Wave 2" ${unit.wave === "Wave 2" ? "selected" : ""}>Wave 2</option>
+                            <option value="Wave 3" ${unit.wave === "Wave 3" ? "selected" : ""}>Wave 3</option>
+                            <option value="Overload" ${unit.wave === "Overload" ? "selected" : ""}>Overload</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Nama Driver</label>
+                    <input id="eDriver" type="text" value="${unit.driver}"
+                        class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                </div>
+
+                <div class="grid grid-cols-3 gap-2">
+                    <div class="col-span-2">
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Nomor Plat</label>
+                        <input id="ePlat" type="text" value="${unit.plat}"
+                            class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Tipe Unit</label>
+                        <select id="eJenis" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold outline-none">
+                            ${["CDDS", "CDDL", "CDEL", "CDD", "CDE"].map(t => `<option value="${t}" ${unit.jenis === t ? "selected" : ""}>${t}</option>`).join("")}
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Rute / HUB</label>
+                    <input id="eRute" type="text" value="${unit.rute.join(" - ")}"
+                        class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-[#795548] uppercase mb-1">Vendor</label>
+                    <input id="eVendor" type="text" value="${unit.vendor}"
+                        class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold uppercase outline-none focus:ring-2 focus:ring-[#5d4037]">
+                </div>
+            </div>
+
+            <button onclick="saveEditedUnit('${unit.id}')" class="w-full bg-brown-primary text-white font-bold py-3.5 rounded-2xl text-sm shadow-md">
+                Simpan Perubahan
+            </button>
+        </div>
+    </div>`;
+}
+
+function saveEditedUnit(unitId) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+
+    const rit = document.getElementById("eRit").value;
+    const wave = document.getElementById("eWave").value;
+    const plat = (document.getElementById("ePlat").value || "").trim().toUpperCase();
+    const jenis = document.getElementById("eJenis").value;
+    const driver = (document.getElementById("eDriver").value || "").trim().toUpperCase();
+    const ruteRaw = (document.getElementById("eRute").value || "").trim().toUpperCase();
+    const vendor = (document.getElementById("eVendor").value || "BIFORST").trim().toUpperCase();
+
+    if (!driver || !plat || !ruteRaw) {
+        showToast("Lengkapi Nama Driver, Nomor Plat, dan Rute.", "warn");
+        return;
+    }
+
+    const ruteArr = ruteRaw.split(/[-,\s]+/).filter(Boolean);
+    unit.rit = rit;
+    unit.wave = wave;
+    unit.plat = plat;
+    unit.jenis = jenis;
+    unit.driver = driver;
+    unit.vendor = vendor;
+
+    if (unit.rute.join("-") !== ruteArr.join("-")) {
+        unit.rute = ruteArr;
+        unit.steps.asset.hubs = ruteArr.map(code => {
+            const existing = (unit.steps.asset.hubs || []).find(h => h.code === code);
+            return existing || { code, k2002: 0, k2004: 0, k2010: 0, cooler: 0, styrofoam: 0 };
+        });
+    }
+
+    appState.data.activeRit = rit;
+    appState.selectedWave = wave;
+    persistData();
+    closeModal();
+    renderApp();
+    showToast("Data unit berhasil diperbarui.");
+}
+
+function openDeleteUnitConfirm(unitId) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    if (!unit) return;
+
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-white rounded-[24px] max-w-[380px] w-full p-5 shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <h3 class="text-base font-bold text-[#291815]">Hapus Unit ${unit.plat}?</h3>
+            <p class="text-xs text-[#795548] leading-relaxed">
+                Unit <strong>${unit.plat}</strong> (${unit.driver}) beserta seluruh foto dan data asset pada ${unit.rit} · ${unit.wave} akan dihapus.
+            </p>
+            <div class="grid grid-cols-2 gap-2.5">
+                <button onclick="closeModal()" class="py-2.5 rounded-xl bg-[#f5efe9] text-[#5d4037] text-xs font-bold">Batal</button>
+                <button onclick="confirmDeleteUnit('${unit.id}')" class="py-2.5 rounded-xl bg-[#dc2626] text-white text-xs font-bold">Ya, Hapus</button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function confirmDeleteUnit(unitId) {
+    const unit = appState.data.units.find(u => u.id === unitId);
+    const wave = unit ? unit.wave : "Wave 1";
+    appState.data.units = appState.data.units.filter(u => u.id !== unitId);
+    persistData();
+    closeModal();
+    goView("wave_list", { wave });
+    showToast("Unit berhasil dihapus.");
+}
+
+function openDateModal() {
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-white rounded-[24px] max-w-[380px] w-full p-5 shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <h3 class="text-base font-bold text-[#291815]">Pilih Tanggal Operasional</h3>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-[#795548] uppercase mb-1">Tanggal</label>
+                <input id="pickDate" type="date" value="${appState.data.selectedDate}" class="w-full bg-[#f5efe9] rounded-xl px-3.5 py-2.5 text-sm font-bold text-[#291815] outline-none">
+            </div>
+            <div class="flex gap-2">
+                <button onclick="document.getElementById('pickDate').value='${getTodayISO()}'" class="flex-1 py-2.5 rounded-xl bg-[#f5efe9] text-[#5d4037] text-xs font-bold">Hari Ini</button>
+                <button onclick="applyPickedDate()" class="flex-1 py-2.5 rounded-xl bg-brown-primary text-white text-xs font-bold">Terapkan</button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function applyPickedDate() {
+    const val = document.getElementById("pickDate").value;
+    if (val) {
+        appState.data.selectedDate = val;
+        persistData();
+        renderApp();
+        showToast("Tanggal diperbarui.");
+    }
+    closeModal();
+}
+
+function openSettingsModal() {
+    document.getElementById("modalRoot").innerHTML = `
+    <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-white rounded-[24px] max-w-[400px] w-full p-5 shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="text-base font-bold text-[#291815]">Opsi Data · ${WAREHOUSE_LABEL}</h3>
+                    <p class="text-xs text-[#795548]">Terhubung otomatis ke Google Sheet</p>
+                </div>
+                <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-[#f5efe9] text-[#5d4037] font-bold">✕</button>
+            </div>
+            <div class="space-y-2.5">
+                <button onclick="closeModal(); downloadReportCSV();" class="w-full py-3 px-4 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold border border-emerald-200 transition">
+                    Export Laporan CSV
+                </button>
+                <button onclick="resetToFreshStart()" class="w-full py-3 px-4 rounded-xl bg-red-50 hover:bg-red-100 text-[#dc2626] text-xs font-bold border border-red-200 transition">
+                    Kosongkan RIT 1-3 (Lokal)
+                </button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function resetToFreshStart() {
+    localStorage.removeItem(STORAGE_KEY);
+    appState.data = JSON.parse(JSON.stringify(INITIAL_DATA));
+    closeModal();
+    goView("dashboard");
+    showToast("Seluruh unit pada RIT 1, RIT 2, dan RIT 3 telah dikosongkan.");
+}
+
+function downloadReportCSV() {
+    const headers = [
+        "Tanggal", "Gudang", "RIT", "Wave", "Plat", "Jenis", "Driver", "Vendor", "Rute",
+        "Start", "Selesai", "Seal", "Asset", "K2002", "K2004", "K2010", "Cooler", "Styrofoam"
+    ];
+    const rows = appState.data.units.map(u => {
+        const hubs = u.steps.asset.hubs || [];
+        const sum = key => hubs.reduce((a, b) => a + (Number(b[key]) || 0), 0);
+        return [
+            appState.data.selectedDate,
+            `"${WAREHOUSE_LABEL}"`,
+            u.rit,
+            u.wave,
+            `"${u.plat}"`,
+            u.jenis,
+            `"${u.driver}"`,
+            `"${u.vendor}"`,
+            `"${u.rute.join(" - ")}"`,
+            u.steps.start.time || "-",
+            u.steps.finish.time || "-",
+            u.steps.seal.time || "-",
+            u.steps.asset.time || "-",
+            sum("k2002"),
+            sum("k2004"),
+            sum("k2010"),
+            sum("cooler"),
+            sum("styrofoam")
+        ].join(",");
+    });
+
+    const csv = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
+    const link = document.createElement("a");
+    link.href = encodeURI(csv);
+    link.download = `Tracking_WH_CKD_Cikuda_${appState.data.selectedDate}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast("CSV berhasil diunduh.");
+}
+
+window.onload = function() {
+    renderApp();
+};
+</script>
+</body>
+</html>
